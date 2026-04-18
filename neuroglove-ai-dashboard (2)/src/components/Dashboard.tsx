@@ -86,20 +86,23 @@ export default function Dashboard() {
 
   // Handle gesture changes
   useEffect(() => {
-    if (data.gesture && data.gesture !== 'Waiting...' && data.gesture !== 'No Training Data') {
-      // Only record and speak if confidence is above threshold
-      if (data.confidence >= settings.confidenceThreshold) {
-        speechService.speak(data.gesture);
-        
-        setHistory(prev => [
-          {
-            id: Math.random().toString(36).substr(2, 9),
-            gesture: data.gesture,
-            confidence: data.confidence,
-            timestamp: Date.now()
-          },
-          ...prev.slice(0, 799)
-        ]);
+    if (data.gesture) {
+      // Pass all gestures (including neutral/reset gestures) to the speech service
+      speechService.speak(data.gesture);
+
+      // Only record to history if it's a significant recognized gesture
+      if (data.gesture !== 'Waiting...' && data.gesture !== 'No Training Data' && data.gesture !== 'open') {
+        if (data.confidence >= settings.confidenceThreshold) {
+          setHistory(prev => [
+            {
+              id: Math.random().toString(36).substr(2, 9),
+              gesture: data.gesture,
+              confidence: data.confidence,
+              timestamp: Date.now()
+            },
+            ...prev.slice(0, 799)
+          ]);
+        }
       }
     }
   }, [data.gesture, settings.confidenceThreshold]);
