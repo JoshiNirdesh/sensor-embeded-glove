@@ -175,6 +175,17 @@ export default function Dashboard() {
     }
   };
 
+  const handleRecalibrate = async () => {
+    try {
+      const response = await fetch(`${settings.apiUrl.replace('/predict', '/recalibrate')}`, {
+        method: 'POST'
+      });
+      if (response.ok) alert('🎯 Recalibration Triggered!');
+    } catch (err) {
+      console.error('Failed to recalibrate', err);
+    }
+  };
+
   return (
     <div 
       className="flex h-screen w-full flex-col overflow-hidden bg-[var(--bg)] font-sans text-[var(--text-main)]"
@@ -183,6 +194,18 @@ export default function Dashboard() {
         '--accent-purple': settings.useCustomModel ? '#a855f7' : settings.accentColor 
       } as any}
     >
+      {/* Animated Background */}
+      <div className="absolute inset-0 z-0 overflow-hidden pointer-events-none opacity-20">
+        <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_50%,var(--accent-cyan)_0%,transparent_50%)] opacity-10" />
+        <div 
+          className="h-full w-full opacity-30" 
+          style={{ 
+            backgroundImage: 'linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px)',
+            backgroundSize: '40px 40px' 
+          }} 
+        />
+      </div>
+
       {/* Header */}
       <header className="flex h-[60px] items-center justify-between border-b border-[var(--border)] bg-black/80 px-6 backdrop-blur-md z-10">
         <div className="flex items-center gap-3">
@@ -247,6 +270,14 @@ export default function Dashboard() {
                 RESET EPOCH
               </button>
 
+              <button 
+                onClick={handleRecalibrate}
+                className="flex w-full items-center justify-between rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs font-semibold tracking-widest text-amber-500 transition-all hover:bg-amber-500/10 hover:border-amber-500"
+              >
+                RECALIBRATE
+                <RotateCcw size={14} />
+              </button>
+
               <div className="mt-5 flex items-center justify-between rounded-lg border border-[var(--accent-purple)] bg-[var(--accent-purple)]/10 p-3">
                 <div>
                   <div className="text-xs font-bold uppercase">Voice Synth</div>
@@ -280,32 +311,50 @@ export default function Dashboard() {
           </GlassCard>
         </div>
 
-        {/* Center Panel: Gesture Display */}
+        {/* Center Panel: Digital Sensor Hub */}
         <div className="flex flex-col items-center justify-center text-center">
           <GlassCard className="flex h-full w-full flex-col items-center justify-center border-none bg-transparent backdrop-blur-none">
-            <div className="relative flex h-[300px] w-[300px] flex-col items-center justify-center">
-              <div className="absolute inset-0 animate-[spin_10s_linear_infinite] rounded-full border border-dashed border-[var(--accent-cyan)] opacity-30" />
+            <div className="relative flex h-[400px] w-full flex-col items-center justify-center">
               
-              <div className="font-mono text-[10px] tracking-widest text-[var(--accent-cyan)]">DETECTED PATTERN</div>
-              
-              <motion.div
-                key={data.gesture}
-                initial={{ scale: 0.9, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                className="my-2 bg-gradient-to-br from-white to-[var(--accent-cyan)] bg-clip-text text-6xl font-black uppercase tracking-tighter text-transparent"
-              >
-                {data.gesture === 'Waiting...' ? 'IDLE' : data.gesture}
-              </motion.div>
-              
-              <div className="relative h-1 w-[200px] rounded-full bg-white/10">
-                <motion.div 
-                  animate={{ width: `${data.confidence * 100}%` }}
-                  className="h-full rounded-full bg-[var(--green)] shadow-[0_0_10px_var(--green)]"
-                />
+              {/* Animated HUD Rings */}
+              <div className="absolute flex h-64 w-64 items-center justify-center">
+                <div className="absolute inset-0 animate-[spin_8s_linear_infinite] rounded-full border border-dashed border-[var(--accent-cyan)] opacity-20" />
+                <div className="absolute inset-4 animate-[spin_12s_linear_infinite_reverse] rounded-full border border-[var(--accent-purple)] opacity-10" />
+                
+                {/* Finger Pulse Matrix */}
+                <div className="flex gap-2">
+                  {data.flex.map((f, i) => (
+                    <motion.div 
+                      key={i}
+                      animate={{ 
+                        height: 20 + (f * 0.8),
+                        backgroundColor: f > 70 ? 'var(--accent-cyan)' : 'rgba(255,255,255,0.1)' 
+                      }}
+                      className="w-4 rounded-full transition-colors"
+                    />
+                  ))}
+                </div>
               </div>
               
-              <div className="mt-2 font-mono text-[11px] font-bold text-[var(--green)]">
-                CONFIDENCE {(data.confidence * 100).toFixed(1)}%
+              <div className="z-10 mt-auto mb-10 translate-y-16">
+                <div className="font-mono text-[10px] tracking-[0.3em] text-[var(--accent-cyan)] mb-4 opacity-50">PATTERN ANALYSIS ACTIVE</div>
+                
+                <motion.div
+                  key={data.gesture}
+                  initial={{ opacity: 0, scale: 0.95 }}
+                  animate={{ opacity: 1, scale: 1 }}
+                  className="my-2 text-7xl font-black uppercase tracking-tighter text-white drop-shadow-[0_0_20px_rgba(255,255,255,0.2)]"
+                >
+                  {data.gesture === 'Waiting...' ? '---' : data.gesture}
+                </motion.div>
+                
+                <div className="mt-4 flex items-center justify-center gap-4">
+                  <div className="h-[2px] w-24 bg-gradient-to-r from-transparent to-white/10" />
+                  <div className="font-mono text-[13px] font-bold text-[var(--green)]">
+                    {(data.confidence * 100).toFixed(1)}% <span className="opacity-40">ACCURACY</span>
+                  </div>
+                  <div className="h-[2px] w-24 bg-gradient-to-l from-transparent to-white/10" />
+                </div>
               </div>
             </div>
 
@@ -425,6 +474,29 @@ export default function Dashboard() {
           ) : <div />}
         </div>
       </main>
+
+      {/* Sentence Construction Bar */}
+      <AnimatePresence>
+        {history.length > 0 && (
+          <motion.div 
+            initial={{ y: 100 }}
+            animate={{ y: 0 }}
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 z-20 w-max min-w-[300px]"
+          >
+            <div className="rounded-full border border-white/10 bg-black/60 px-8 py-4 backdrop-blur-2xl shadow-2xl flex items-center gap-4">
+              <div className="text-[10px] font-black uppercase tracking-widest text-[var(--accent-cyan)] opacity-50">SENTENCE</div>
+              <div className="text-xl font-bold tracking-tight">
+                {history.slice(0, 5).reverse().map((h, i) => (
+                  <span key={h.id} className={i === 0 ? "text-white" : "text-white/40"}>
+                    {h.gesture}{" "}
+                  </span>
+                ))}
+              </div>
+              <div className="h-2 w-2 animate-pulse rounded-full bg-[var(--green)]" />
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Settings Modal */}
       <SettingsModal 

@@ -1,0 +1,62 @@
+###############################################################################
+#             NEXUS GLOVE v6.0 - PROFESSIONAL TRAINING GUIDE                 #
+###############################################################################
+
+Follow these steps to ensure your Machine Learning model reaches 99%+ accuracy.
+
+STEP 1: PREPARATION
+-------------------
+1. Connect the glove to your computer via USB.
+2. Ensure the Python Backend is running: `python3 app.py`
+3. Open the Dashboard in your browser.
+4. Click the 'RECALIBRATE' button on the dashboard.
+   - Keep your hand flat and perfectly still during this process.
+
+STEP 2: RECORDING THE "NEUTRAL" GESTURE (IMPORTANT)
+---------------------------------------------------
+The model must understand what "Open Hand" looks like.
+1. Open the 'Training Lab' in the Dashboard.
+2. Enter the Label: "open"
+3. Use the 'Burst Recording' or hold your hand flat and capture at least 500 samples.
+4. Slowly tilt your hand left/right while recording to give the AI some variety.
+
+STEP 3: RECORDING NEW GESTURES
+------------------------------
+1. Enter a name for your new gesture (e.g., "HELLO").
+2. Form the gesture perfectly.
+3. Record 200 - 300 samples.
+4. GOLDEN RULE: Do NOT move your hand into or out of the pose while recording is ACTIVE. 
+   Only move slightly within that pose (tilt/rotation).
+
+STEP 4: BALANCING YOUR DATA
+---------------------------
+Try to record a similar number of samples for each gesture.
+- Good: All gestures have 300 samples.
+- Bad: One has 1000 and another has 20.
+*NOTE: The code now BALANCES this for you automatically, but equal raw data is still better.*
+
+STEP 5: RUNNING THE TRAINING
+----------------------------
+You can either click "Retrain" in the Dashboard or run via terminal:
+   `python3 train.py`
+
+Watch the terminal logs for:
+- "Balanced dataset to XXX samples per class"
+- "Augmented samples: XXX"
+
+STEP 6: VERIFYING ACCURACY
+--------------------------
+Open the following files generated in the project folder:
+1. confusion_matrix.png: 
+   - Look for a strong blue diagonal line.
+   - If two gestures are "bleeding" into each other, delete those labels from your CSV and re-record them more distinctly.
+2. feature_analysis.png:
+   - Check which sensors were most activated for which gesture.
+
+STEP 7: TESTING REAL-TIME
+-------------------------
+Run `python3 predict.py` and perform your gestures.
+- Use the "Sentence Bar" at the bottom of the dashboard to see your sentences build up.
+- Relax your hand for 2 seconds to make the system speak the full sentence.
+
+###############################################################################

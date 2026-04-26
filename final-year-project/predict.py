@@ -1,176 +1,245 @@
 import serial
+import serial.tools.list_ports
 import joblib
 import numpy as np
 import time
-import subprocess
+import pyttsx3
 import collections
+import logging
+import json
+import os
+from features import EMAFilter, extract_features
+import config
 
-# ── CONFIG ──────────────────────────────────────────────
-PORT = '/dev/cu.usbserial-110'
-BAUD = 9600
-MODEL_FILE = "gesture_pipeline.pkl"
-REPEAT_DELAY = 3.0       # Seconds before repeating the same gesture
+# --- Setup Logging ---
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s [%(levelname)s] %(message)s',
+    handlers=[logging.StreamHandler()]
+)
+logger = logging.getLogger(__name__)
 
-START_GESTURE = "start"  # Gesture that turns ON  voice
-END_GESTURE   = "end"    # Gesture that turns OFF voice
-NEUTRAL_GESTURE = "open" # Default resting gesture that produces no sound
-# ────────────────────────────────────────────────────────
+def find_arduino_port():
+    """Automatically find the Arduino serial port."""
+    ports = list(serial.tools.list_ports.comports())
+    for p in ports:
+        port_desc = (p.description + " " + p.device).lower()
+        if any(keyword in port_desc for keyword in config.PORT_SEARCH_KEYWORDS):
+            logger.info(f"Found potential glove on: {p.device} ({p.description})")
+            return p.device
+    return None
 
-def is_float(value):
-    try:
-        float(value)
-        return True
-    except ValueError:
-        return False
+class NexusGlovePredictor:
+    def __init__(self):
+        self.pipeline = None
+        self.le = None
+        self.engine = pyttsx3.init()
+        self.ema = EMAFilter(alpha=config.EMA_ALPHA)
+        self.ser = None
+        
+        self.base_ax, self.base_ay, self.base_az = 0.0, 0.0, 0.0
+        self.flex_min = np.array([1023.0] * 5)
+        self.flex_max = np.array([0.0] * 5)
+        self.sentence_buffer = []
+        self.last_buffer_add_time = 0
+        
+        self.voice_active = config.VOICE_ACTIVE_START
+        self.last_spoken_gesture = None
+        self.last_spoken_time = 0
+        self.recent_predictions = collections.deque(maxlen=config.STABILITY_WINDOW)
+        
+        self.load_model()
 
-def speak(text):
-    """Speaks text using macOS 'say' command in the background (non-blocking)."""
-    # Clean text to prevent shell injection (though gestures are usually simple words)
-    safe_text = text.replace('"', '').replace("'", "").strip()
-    if not safe_text:
-        return
-    print(f"🔊 SPEAKING: {safe_text}")
-    subprocess.Popen(['say', safe_text])
-
-print(f"\n{'='*50}")
-print("🧠 NEXUS GLOVE PREDICTION SYSTEM")
-print(f"{'='*50}")
-
-print(f"[*] Loading model pipeline from {MODEL_FILE}...")
-try:
-    pipeline = joblib.load(MODEL_FILE)
-    print("✅ Model loaded successfully.")
-except Exception as e:
-    print(f"❌ Error loading model: {e}")
-    exit()
-
-print(f"[*] Connecting to glove on {PORT}...")
-try:
-    ser = serial.Serial(PORT, BAUD, timeout=1)
-    time.sleep(2) 
-    ser.reset_input_buffer()
-    print("✅ Serial connection established.")
-except Exception as e:
-    print(f"❌ Serial Error: {e}")
-    print("   Please check your USB connection and Port name.")
-    exit()
-
-last_spoken_gesture = None
-last_spoken_time = 0
-recent_predictions = []
-
-voice_active = False # The speaker starts OFF 
-
-print("\n[!] Calibrating Accelerometer...")
-print("Please hold your hand flat and perfectly still in a 'neutral' position.")
-print("Starting in 3 seconds...")
-time.sleep(3) 
-
-print("Calibrating now... Please wait.")
-base_ax, base_ay, base_az = 0.0, 0.0, 0.0
-calib_count = 0
-ser.reset_input_buffer()
-
-while calib_count < 30:
-    line = ser.readline().decode('utf-8', errors='ignore').strip()
-    if not line: continue
-    values = line.split(",")
-    if len(values) == 8 and all(is_float(v.strip()) for v in values):
-        base_ax += float(values[5])
-        base_ay += float(values[6])
-        base_az += float(values[7])
-        calib_count += 1
-
-base_ax /= 30.0
-base_ay /= 30.0
-base_az /= 30.0
-print(f"🎯 Calibration Complete! Offsets -> X: {base_ax:.1f}, Y: {base_ay:.1f}, Z: {base_az:.1f}")
-
-print("\n" + "!" * 50)
-print(">>> SYSTEM IS CURRENTLY MUTED <<<")
-print(">>> PERFORM 'START' GESTURE TO ACTIVATE VOICE <<<")
-print("!" * 50 + "\n")
-
-try:
-    while True:
+    def load_model(self):
+        logger.info("Loading model and encoder...")
         try:
-            # FIX: Prevent serial backlog. If more than 3-4 frames are queued, drop them!
-            if ser.in_waiting > 100:
-                ser.reset_input_buffer()
-                ser.readline()  # Discard partial line
-                
-            line = ser.readline().decode('utf-8', errors='ignore').strip()
-            if not line: continue
-                
-            values = line.split(",")
+            self.pipeline = joblib.load(config.MODEL_FILE)
+            self.le = joblib.load(config.LABEL_ENCODER_FILE)
+            self.load_calibration()
+            logger.info("✅ Model & Calibration loaded.")
+        except Exception as e:
+            logger.error(f"❌ Error loading model: {e}")
+            exit(1)
 
-            # ACCELEROMETER FIX: Ensure length 8 and parse as continuous floating points
-            if len(values) == 8 and all(is_float(v.strip()) for v in values):
-                # Apply the baseline calibration dynamically
-                ax = round(float(values[5]) - base_ax, 1)
-                ay = round(float(values[6]) - base_ay, 1)
-                az = round(float(values[7]) - base_az, 1)
-                
-                data = np.array([float(values[0]), float(values[1]), float(values[2]), float(values[3]), float(values[4]), ax, ay, az]).reshape(1, -1)
-                prediction = pipeline.predict(data)[0]
+    def speak(self, text):
+        """Speaks text using native macOS 'say' command."""
+        if not text: return
+        logger.info(f"🔊 SPEAKING: {text}")
+        # Using & at the end runs it in the background so the glove doesn't freeze
+        os.system(f"say {text} &")
 
-                # 1. Stability Filter: Majority Vote (Sliding Window)
-                recent_predictions.append(prediction)
-                if len(recent_predictions) > 15:
-                    recent_predictions.pop(0)
+    def connect_serial(self):
+        """Establish or re-establish serial connection."""
+        port = find_arduino_port()
+        if not port:
+            logger.warning("Searching for glove... Please ensure it is plugged in.")
+            return False
+            
+        try:
+            self.ser = serial.Serial(port, config.SERIAL_BAUD, timeout=1)
+            time.sleep(2)
+            self.ser.reset_input_buffer()
+            logger.info(f"✅ Connected to {port}")
+            return True
+        except Exception as e:
+            logger.error(f"❌ Connection Error: {e}")
+            return False
 
-                # Wait until we have a full buffer of 15 frames
-                if len(recent_predictions) < 15:
+    def calibrate(self):
+        logger.info("Calibrating... Keep hand still in neutral position.")
+        time.sleep(1)
+        
+        c_ax, c_ay, c_az = 0.0, 0.0, 0.0
+        count = 0
+        self.ser.reset_input_buffer()
+        
+        while count < config.CALIBRATION_SAMPLES:
+            try:
+                line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                if not line: continue
+                val = [float(v.strip()) for v in line.split(",") if v.strip()]
+                if len(val) >= 8:
+                    c_ax += val[5]; c_ay += val[6]; c_az += val[7]
+                    count += 1
+            except: continue
+            
+        self.base_ax = c_ax / config.CALIBRATION_SAMPLES
+        self.base_ay = c_ay / config.CALIBRATION_SAMPLES
+        self.base_az = c_az / config.CALIBRATION_SAMPLES
+        logger.info(f"🎯 Accel Calibration Complete: Offsets [{self.base_ax:.1f}, {self.base_ay:.1f}, {self.base_az:.1f}]")
+
+    def calibrate_flex(self):
+        """Record Min and Max flex values for normalization."""
+        logger.info("\n--- FLEX RANGE CALIBRATION ---")
+        input("1. Fully OPEN your hand and press Enter...")
+        # Rapid sample for 2 seconds
+        start = time.time()
+        mins = []
+        while time.time() - start < 2:
+            try:
+                line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                v = [float(x) for x in line.split(',')[:5]]
+                if len(v) == 5: mins.append(v)
+            except: continue
+        self.flex_min = np.mean(mins, axis=0)
+        
+        input("2. Fully CLENCH your hand into a fist and press Enter...")
+        start = time.time()
+        maxs = []
+        while time.time() - start < 2:
+            try:
+                line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                v = [float(x) for x in line.split(',')[:5]]
+                if len(v) == 5: maxs.append(v)
+            except: continue
+        self.flex_max = np.mean(maxs, axis=0)
+        
+        logger.info(f"✅ Flex Normalization ranges set.")
+
+    def run(self):
+        print(f"\n{'='*50}")
+        print("🧠 NEXUS GLOVE PREDICTION SYSTEM v3.0")
+        print(f"{'='*50}\n")
+        
+        while True:
+            if not self.ser or not self.ser.is_open:
+                if not self.connect_serial():
+                    time.sleep(2)
                     continue
+                self.calibrate()
+                self.calibrate_flex()
+            
+            try:
+                line = self.ser.readline().decode('utf-8', errors='ignore').strip()
+                if not line: continue
                 
-                # Check if at least 12 out of 15 frames agree on the same gesture
-                votes = collections.Counter(recent_predictions)
-                top_gesture, top_count = votes.most_common(1)[0]
+                parts = line.split(",")
+                if len(parts) < 8: continue
+                
+                raw_data = [float(p) for p in parts[:8]]
+                # Apply calibration offsets
+                raw_data[5] -= self.base_ax
+                raw_data[6] -= self.base_ay
+                raw_data[7] -= self.base_az
+                
+                smoothed = self.ema.filter(raw_data)
+                
+                # Use calibration for normalization
+                calib = {'min': self.flex_min, 'max': self.flex_max}
+                features = extract_features(smoothed, calibration=calib).reshape(1, -1)
+                
+                # --- Prediction ---
+                probs = self.pipeline.predict_proba(features)[0]
+                max_prob = np.max(probs)
+                pred_idx = np.argmax(probs)
+                prediction = self.le.inverse_transform([pred_idx])[0]
 
-                if top_count >= 12:
-                    prediction = top_gesture # Lock it in!
+                # --- Neutral Bias Guard ---
+                # If 'open' has even a moderate probability, prioritize it to prevent ghosting
+                open_idx = list(self.le.classes_).index(config.NEUTRAL_GESTURE)
+                if probs[open_idx] > 0.30: 
+                    current_gesture = config.NEUTRAL_GESTURE
                 else:
-                    continue # Hand is transitioning/noisy, ignore.
+                    if max_prob < config.CONFIDENCE_THRESHOLD:
+                        continue
                     
-                if prediction == START_GESTURE and not voice_active:
-                    voice_active = True
-                    print("\n" + "+" * 40)
-                    print("🔊 VOICE SYSTEM ACTIVATED")
-                    print("+" * 40 + "\n")
-                    speak("System activated")
-                    last_spoken_gesture = prediction  # prevent instant repeat
-                    last_spoken_time = time.time()
+                    # --- Stability Filter ---
+                    self.recent_predictions.append(prediction)
+                    if len(self.recent_predictions) < config.STABILITY_WINDOW: continue
+                    
+                    votes = collections.Counter(self.recent_predictions)
+                    top_gesture, top_count = votes.most_common(1)[0]
+                    
+                    if top_count < config.STABILITY_THRESHOLD: continue
+                    current_gesture = top_gesture
+                
+                # --- Activation Logic ---
+                if current_gesture == config.START_GESTURE and not self.voice_active:
+                    self.voice_active = True
+                    self.speak("System activated")
                     continue
-                    
-                elif prediction == END_GESTURE and voice_active:
-                    voice_active = False
-                    print("\n" + "-" * 40)
-                    print("🔇 VOICE SYSTEM MUTED")
-                    print("-" * 40 + "\n")
-                    speak("System deactivated")
-                    last_spoken_gesture = prediction
-                    last_spoken_time = time.time()
+                elif current_gesture == config.END_GESTURE and self.voice_active:
+                    self.voice_active = False
+                    self.speak("System deactivated")
                     continue
                 
-                # 2. Normal Speaking Logic
-                if voice_active and prediction not in [START_GESTURE, END_GESTURE]:
-                    if prediction == NEUTRAL_GESTURE:
-                        # Resting state, do not speak. Reset state so next action speaks immediately.
-                        last_spoken_gesture = NEUTRAL_GESTURE
-                        continue
+                # --- Immediate Speaking Logic ---
+                if self.voice_active and current_gesture not in [config.START_GESTURE, config.END_GESTURE, config.NEUTRAL_GESTURE]:
+                    now = time.time()
+                    if (current_gesture != self.last_spoken_gesture) or (now - self.last_spoken_time > config.REPEAT_DELAY):
+                        self.speak(current_gesture)
+                        self.last_spoken_gesture = current_gesture
+                        self.last_spoken_time = now
+                        
+            except Exception as e:
+                logger.error(f"Runtime Error: {e}")
+                self.ser.close()
+                time.sleep(1)
 
-                    current_time = time.time()
-                    time_since_last = current_time - last_spoken_time
-                    
-                    if (prediction != last_spoken_gesture) or (time_since_last > REPEAT_DELAY):
-                        speak(prediction)
-                        last_spoken_gesture = prediction
-                        last_spoken_time = current_time
+    def save_calibration(self):
+        """Save Min/Max flex to a file."""
+        data = {
+            "min": self.flex_min.tolist(),
+            "max": self.flex_max.tolist(),
+            "accel": [self.base_ax, self.base_ay, self.base_az]
+        }
+        with open("hand_profile.json", "w") as f:
+            json.dump(data, f)
+        logger.info("💾 Calibration saved to hand_profile.json")
 
-        except Exception:
-            continue
+    def load_calibration(self):
+        """Load Min/Max flex from file if it exists."""
+        if os.path.exists("hand_profile.json"):
+            with open("hand_profile.json", "r") as f:
+                data = json.load(f)
+                self.flex_min = np.array(data["min"])
+                self.flex_max = np.array(data["max"])
+                self.base_ax, self.base_ay, self.base_az = data["accel"]
+            logger.info("📂 Calibration profile loaded from file.")
 
-except KeyboardInterrupt:
-    print("\nStopped by user.")
-finally:
-    ser.close()
+if __name__ == "__main__":
+    predictor = NexusGlovePredictor()
+    try:
+        predictor.run()
+    except KeyboardInterrupt:
+        logger.info("Shutdown requested.")
